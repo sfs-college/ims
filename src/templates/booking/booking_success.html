@@ -182,12 +182,39 @@ window.SUPPRESS_MOBILE_FOOTER = true;
             </div>
             <div class="summary-item">
                 <span class="summary-label">From</span>
-                <span class="summary-value">{{ booking.start_datetime|date:"M d, Y  |  H:i" }}</span>
+                <span class="summary-value">
+                    {% if booking.primary_slot_range %}
+                        {{ booking.primary_slot_range.0|date:"M d, Y" }} | {{ booking.start_datetime|date:"H:i" }}
+                    {% else %}
+                        {{ booking.start_datetime|date:"M d, Y  |  H:i" }}
+                    {% endif %}
+                </span>
             </div>
             <div class="summary-item">
                 <span class="summary-label">To</span>
-                <span class="summary-value">{{ booking.end_datetime|date:"M d, Y  |  H:i" }}</span>
+                <span class="summary-value">
+                    {% if booking.primary_slot_range %}
+                        {{ booking.primary_slot_range.1|default:booking.primary_slot_range.0|date:"M d, Y" }} | {{ booking.end_datetime|date:"H:i" }}
+                    {% else %}
+                        {{ booking.end_datetime|date:"M d, Y  |  H:i" }}
+                    {% endif %}
+                </span>
             </div>
+            {% if booking.parsed_alternative_slots %}
+                {% for slot in booking.parsed_alternative_slots %}
+                <div class="summary-item">
+                    <span class="summary-label">Alternative Slot {{ forloop.counter }}</span>
+                    <span class="summary-value">
+                        {% if slot.fromDate %}
+                            {{ slot.fromDate|date:"M d, Y" }}{% if slot.toDate and slot.toDate != slot.fromDate %} – {{ slot.toDate|date:"M d, Y" }}{% endif %}
+                            | {{ slot.start|date:"H:i" }} – {{ slot.end|date:"H:i" }}
+                        {% else %}
+                            {{ slot.start|date:"M d, Y H:i" }} – {{ slot.end|date:"H:i" }}
+                        {% endif %}
+                    </span>
+                </div>
+                {% endfor %}
+            {% endif %}
             {% if booking.purpose %}
             <div class="summary-item">
                 <span class="summary-label">Purpose</span>

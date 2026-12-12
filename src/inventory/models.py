@@ -972,7 +972,7 @@ class RoomBooking(models.Model):
     
     alternative_slots = models.TextField(
         null=True, blank=True, default="[]",
-        help_text="JSON list of alternative date-time slots. E.g. [{'start': '...', 'end': '...'}]"
+        help_text="JSON list of slots with start, end, fromDate, and toDate values."
     )
 
     @property
@@ -981,11 +981,13 @@ class RoomBooking(models.Model):
             return []
         try:
             import json
-            from django.utils.dateparse import parse_datetime
+            from django.utils.dateparse import parse_date, parse_datetime
             from django.utils import timezone
             slots = json.loads(self.alternative_slots)
             parsed = []
             for slot in slots:
+                if slot.get('isPrimary'):
+                    continue
                 s_dt = parse_datetime(slot['start'])
                 e_dt = parse_datetime(slot['end'])
                 if s_dt and e_dt:
@@ -993,10 +995,20 @@ class RoomBooking(models.Model):
                         s_dt = timezone.make_aware(s_dt)
                     if timezone.is_naive(e_dt):
                         e_dt = timezone.make_aware(e_dt)
-                    parsed.append({'start': s_dt, 'end': e_dt})
+                    parsed.append({
+                        'start': s_dt,
+                        'end': e_dt,
+                        'fromDate': parse_date(slot['fromDate']) if slot.get('fromDate') else None,
+                        'toDate': parse_date(slot['toDate']) if slot.get('toDate') else None,
+                    })
             return parsed
         except Exception:
             return []
+
+    @property
+    def primary_slot_range(self):
+        from inventory.booking_utils import get_primary_slot_range
+        return get_primary_slot_range(self)
 
     slug = models.SlugField(unique=True, max_length=255, blank=True, null=True)
 
@@ -1019,20 +1031,15 @@ class RoomBooking(models.Model):
                 raise ValidationError("End time must be after start time.")
 
             # 3. Conflict Detection logic for all slots
-            slots = [(self.start_datetime, self.end_datetime)]
-            for slot in self.parsed_alternative_slots:
-                s_dt = slot['start']
-                e_dt = slot['end']
-                if s_dt and e_dt:
-                    if timezone.is_naive(s_dt):
-                        s_dt = timezone.make_aware(s_dt, tz)
-                    else:
-                        s_dt = s_dt.astimezone(tz)
-                    if timezone.is_naive(e_dt):
-                        e_dt = timezone.make_aware(e_dt, tz)
-                    else:
-                        e_dt = e_dt.astimezone(tz)
-                    slots.append((s_dt, e_dt))
+            from inventory.booking_utils import expand_booking_slots
+            try:
+                slots = expand_booking_slots(
+                    self.start_datetime,
+                    self.end_datetime,
+                    self.alternative_slots,
+                )
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
 
             rooms = [self.room]
             if self.pk:
@@ -1052,9 +1059,11 @@ class RoomBooking(models.Model):
                 return s1_start < s2_end and s2_start < s1_end
 
             for b in overlapping:
-                b_slots = [(b.start_datetime, b.end_datetime)]
-                for slot in b.parsed_alternative_slots:
-                    b_slots.append((slot['start'], slot['end']))
+                b_slots = expand_booking_slots(
+                    b.start_datetime,
+                    b.end_datetime,
+                    b.alternative_slots,
+                )
                 
                 for s_start, s_end in slots:
                     for b_start, b_end in b_slots:
@@ -1188,7 +1197,7 @@ class RoomBookingRequest(models.Model):
 
     alternative_slots = models.TextField(
         null=True, blank=True, default="[]",
-        help_text="JSON list of alternative date-time slots. E.g. [{'start': '...', 'end': '...'}]"
+        help_text="JSON list of slots with start, end, fromDate, and toDate values."
     )
 
     @property
@@ -1197,11 +1206,13 @@ class RoomBookingRequest(models.Model):
             return []
         try:
             import json
-            from django.utils.dateparse import parse_datetime
+            from django.utils.dateparse import parse_date, parse_datetime
             from django.utils import timezone
             slots = json.loads(self.alternative_slots)
             parsed = []
             for slot in slots:
+                if slot.get('isPrimary'):
+                    continue
                 s_dt = parse_datetime(slot['start'])
                 e_dt = parse_datetime(slot['end'])
                 if s_dt and e_dt:
@@ -1209,10 +1220,20 @@ class RoomBookingRequest(models.Model):
                         s_dt = timezone.make_aware(s_dt)
                     if timezone.is_naive(e_dt):
                         e_dt = timezone.make_aware(e_dt)
-                    parsed.append({'start': s_dt, 'end': e_dt})
+                    parsed.append({
+                        'start': s_dt,
+                        'end': e_dt,
+                        'fromDate': parse_date(slot['fromDate']) if slot.get('fromDate') else None,
+                        'toDate': parse_date(slot['toDate']) if slot.get('toDate') else None,
+                    })
             return parsed
         except Exception:
             return []
+
+    @property
+    def primary_slot_range(self):
+        from inventory.booking_utils import get_primary_slot_range
+        return get_primary_slot_range(self)
 
     status          = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     reviewed_by     = models.ForeignKey(

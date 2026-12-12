@@ -427,15 +427,19 @@ input[type="file"].bv-input {
       
       <!-- Inputs to add a slot -->
       <div class="row g-2 align-items-end mb-3">
-        <div class="col-sm-4">
-          <label class="bv-label" style="font-size:0.75rem;">Date</label>
-          <input type="date" class="bv-input" id="alt_slot_date" style="padding: 8px 12px;">
+        <div class="col-sm-3 col-6">
+          <label class="bv-label" style="font-size:0.75rem;">From Date</label>
+          <input type="date" class="bv-input" id="alt_slot_from_date" style="padding: 8px 12px;">
         </div>
         <div class="col-sm-3 col-6">
+          <label class="bv-label" style="font-size:0.75rem;">To Date</label>
+          <input type="date" class="bv-input" id="alt_slot_to_date" style="padding: 8px 12px;">
+        </div>
+        <div class="col-sm-2 col-6">
           <label class="bv-label" style="font-size:0.75rem;">Start Time</label>
           <input type="time" class="bv-input" id="alt_slot_start" style="padding: 8px 12px;">
         </div>
-        <div class="col-sm-3 col-6">
+        <div class="col-sm-2 col-6">
           <label class="bv-label" style="font-size:0.75rem;">End Time</label>
           <input type="time" class="bv-input" id="alt_slot_end" style="padding: 8px 12px;">
         </div>
@@ -675,6 +679,7 @@ function bvAdjustQty(value, delta) {
 let selectedRoomIds = [];
 let lastStart = '';
 let lastEnd = '';
+let lastSlotsKey = '';
 
 function loadRooms(category) {
   if (!category) return;
@@ -696,7 +701,10 @@ function loadRooms(category) {
     } else {
       startVal = alternativeSlots[0].start;
       endVal   = alternativeSlots[0].end;
-      alternative_slots_val = JSON.stringify(alternativeSlots.slice(1));
+      alternative_slots_val = JSON.stringify(alternativeSlots.map((slot, index) => ({
+        ...slot,
+        isPrimary: index === 0,
+      })));
     }
   } else {
     startVal = document.getElementById('id_start_datetime').value;
@@ -705,10 +713,11 @@ function loadRooms(category) {
     alternative_slots_val = altInput ? altInput.value : "[]";
   }
 
-  if (startVal !== lastStart || endVal !== lastEnd) {
+  if (startVal !== lastStart || endVal !== lastEnd || alternative_slots_val !== lastSlotsKey) {
     selectedRoomIds = [];
     lastStart = startVal;
     lastEnd = endVal;
+    lastSlotsKey = alternative_slots_val;
   }
   updateRoomSummary();
 
@@ -779,12 +788,19 @@ function updateRoomSummary() {
 let alternativeSlots = [];
 
 function addAlternativeSlot() {
-  const dateVal = document.getElementById('alt_slot_date').value;
+  const fromDate = document.getElementById('alt_slot_from_date').value;
+  const toDateInput = document.getElementById('alt_slot_to_date').value;
+  const toDate = toDateInput || fromDate;
   const startVal = document.getElementById('alt_slot_start').value;
   const endVal = document.getElementById('alt_slot_end').value;
 
-  if (!dateVal || !startVal || !endVal) {
-    alert('Please select a date, start time, and end time.');
+  if (!fromDate || !startVal || !endVal) {
+    alert('Please select a From Date, start time, and end time.');
+    return;
+  }
+
+  if (toDate < fromDate) {
+    alert('To Date must be on or after From Date.');
     return;
   }
 
@@ -793,57 +809,34 @@ function addAlternativeSlot() {
     return;
   }
 
-  const startISO = `${dateVal}T${startVal}`;
-  const endISO = `${dateVal}T${endVal}`;
-
-  const minDateInputStr = document.getElementById('alt_slot_date').min;
-  if (minDateInputStr && dateVal < minDateInputStr) {
-    alert('Alternative dates cannot be in the past.');
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  if (fromDate < todayStr || toDate < todayStr) {
+    alert('From Date and To Date cannot be in the past.');
     return;
   }
 
-  const newStart = new Date(startISO);
-  const newEnd = new Date(endISO);
-
-  // Check overlap with primary slot
-  if (currentMode !== 'alternative') {
-    let primaryStartVal = "";
-    let primaryEndVal = "";
-    if (currentMode === 'whole') {
-      const wholeDayDate = document.getElementById('wholeDayDate').value;
-      if (wholeDayDate) {
-        primaryStartVal = `${wholeDayDate}T08:00`;
-        primaryEndVal = `${wholeDayDate}T16:00`;
-      }
-    } else {
-      primaryStartVal = document.getElementById('id_start_datetime').value;
-      primaryEndVal = document.getElementById('id_end_datetime').value;
-    }
-
-    if (primaryStartVal && primaryEndVal) {
-      const pStart = new Date(primaryStartVal);
-      const pEnd = new Date(primaryEndVal);
-      if (newStart < pEnd && pStart < newEnd) {
-        alert('This slot overlaps with the primary booking schedule.');
-        return;
-      }
-    }
-  }
-
-  // Check overlap with existing alt slots
   for (let slot of alternativeSlots) {
-    const sStart = new Date(slot.start);
-    const sEnd = new Date(slot.end);
-    if (newStart < sEnd && sStart < newEnd) {
+    const datesOverlap = fromDate <= slot.toDate && slot.fromDate <= toDate;
+    const timesOverlap = startVal < slot.endTime && slot.startTime < endVal;
+    if (datesOverlap && timesOverlap) {
       alert('This slot overlaps with another added alternative slot.');
       return;
     }
   }
 
-  alternativeSlots.push({ start: startISO, end: endISO });
+  alternativeSlots.push({
+    fromDate,
+    toDate,
+    startTime: startVal,
+    endTime: endVal,
+    start: `${fromDate}T${startVal}`,
+    end: `${fromDate}T${endVal}`,
+  });
   renderAlternativeSlots();
   
-  document.getElementById('alt_slot_date').value = '';
+  document.getElementById('alt_slot_from_date').value = '';
+  document.getElementById('alt_slot_to_date').value = '';
   document.getElementById('alt_slot_start').value = '';
   document.getElementById('alt_slot_end').value = '';
 }
@@ -858,12 +851,13 @@ function renderAlternativeSlots() {
   listDiv.innerHTML = '';
   
   alternativeSlots.forEach((slot, index) => {
-    const startD = new Date(slot.start);
-    const endD = new Date(slot.end);
-    
-    const dateStr = startD.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
-    const startStr = startD.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    const endStr = endD.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const dateLabel = date => `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`;
+    const dateStr = slot.fromDate === slot.toDate
+      ? dateLabel(slot.fromDate)
+      : `${dateLabel(slot.fromDate)} – ${dateLabel(slot.toDate)}`;
+    const timeLabel = time => new Date(`2000-01-01T${time}`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const startStr = timeLabel(slot.startTime);
+    const endStr = timeLabel(slot.endTime);
     
     const badge = document.createElement('div');
     badge.className = 'badge bg-light text-dark border p-2 d-flex align-items-center gap-2';
@@ -875,7 +869,14 @@ function renderAlternativeSlots() {
     listDiv.appendChild(badge);
   });
 
-  document.getElementById('id_alternative_slots').value = JSON.stringify(alternativeSlots);
+  document.getElementById('id_alternative_slots').value = JSON.stringify(alternativeSlots.map((slot, index) => ({
+    ...slot,
+    isPrimary: index === 0,
+  })));
+  if (currentMode === 'alternative' && alternativeSlots.length) {
+    document.getElementById('id_start_datetime').value = alternativeSlots[0].start;
+    document.getElementById('id_end_datetime').value = alternativeSlots[0].end;
+  }
   
   const catSel = document.getElementById('id_category');
   if (catSel && catSel.value) {
@@ -890,8 +891,10 @@ document.addEventListener('DOMContentLoaded', function () {
   const pad   = n => String(n).padStart(2, '0');
   const todayStr = today.getFullYear() + '-' + pad(today.getMonth()+1) + '-' + pad(today.getDate());
   
-  const altSlotDateInput = document.getElementById('alt_slot_date');
-  if (altSlotDateInput) altSlotDateInput.min = todayStr;
+  ['alt_slot_from_date', 'alt_slot_to_date'].forEach(function(id) {
+    const dateInput = document.getElementById(id);
+    if (dateInput) dateInput.min = todayStr;
+  });
   const wdDate = document.getElementById('wholeDayDate');
   if (wdDate) { wdDate.value = todayStr; updateWholeDayTimes(); }
 
@@ -922,7 +925,10 @@ document.getElementById('bvForm').addEventListener('submit', function (e) {
     }
     document.getElementById('id_start_datetime').value = alternativeSlots[0].start;
     document.getElementById('id_end_datetime').value   = alternativeSlots[0].end;
-    document.getElementById('id_alternative_slots').value = JSON.stringify(alternativeSlots.slice(1));
+    document.getElementById('id_alternative_slots').value = JSON.stringify(alternativeSlots.map((slot, index) => ({
+      ...slot,
+      isPrimary: index === 0,
+    })));
   }
 
   const ids = document.getElementById('id_room_ids').value;
@@ -944,17 +950,22 @@ document.getElementById('bvForm').addEventListener('submit', function (e) {
   }
 
   // Validate alternative slots on submit
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   for (let slot of alternativeSlots) {
-    const sStart = new Date(slot.start);
-    const sEnd = new Date(slot.end);
-    if (sEnd <= sStart) {
+    if (slot.toDate < slot.fromDate) {
       e.preventDefault();
-      alert('Alternative slot end time must be after start time.');
+      alert('To Date must be on or after From Date.');
       return;
     }
-    if (sStart < new Date()) {
+    if (slot.fromDate < todayStr || slot.toDate < todayStr) {
       e.preventDefault();
-      alert('Alternative slot start date/time cannot be in the past.');
+      alert('From Date and To Date cannot be in the past.');
+      return;
+    }
+    if (slot.endTime <= slot.startTime) {
+      e.preventDefault();
+      alert('Alternative slot end time must be after start time.');
       return;
     }
   }
