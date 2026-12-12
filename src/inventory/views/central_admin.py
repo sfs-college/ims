@@ -24,9 +24,12 @@ import logging
 import requests
 from django.http import HttpResponse, Http404
 from inventory.booking_utils import (
+    expand_booking_slots,
     extract_requirement_blocks_from_field,
     format_booking_details,
     format_room_list,
+    format_slot_date_range,
+    get_primary_slot_range,
     get_requirements_payload,
     requirement_blocks_to_plain_text,
 )
@@ -71,17 +74,20 @@ def _booking_email_sections(req_obj):
     ]
 
     alt_slots = req_obj.parsed_alternative_slots
-    if alt_slots:
+    primary_range = get_primary_slot_range(req_obj)
+    if alt_slots or primary_range:
+        primary_date_text = format_slot_date_range(*primary_range) if primary_range else sl.strftime('%a, %d %b %Y')
         rows.append({
             "label": "Slot 1",
-            "value": f"{sl.strftime('%a, %d %b %Y')}, {sl.strftime('%I:%M %p')} to {el.strftime('%I:%M %p')}"
+            "value": f"{primary_date_text}, {sl.strftime('%I:%M %p')} to {el.strftime('%I:%M %p')}"
         })
         for i, slot in enumerate(alt_slots, 2):
             ssl = timezone.localtime(slot['start'])
             sel = timezone.localtime(slot['end'])
+            slot_date_text = format_slot_date_range(slot.get('fromDate'), slot.get('toDate')) if slot.get('fromDate') else ssl.strftime('%a, %d %b %Y')
             rows.append({
                 "label": f"Slot {i}",
-                "value": f"{ssl.strftime('%a, %d %b %Y')}, {ssl.strftime('%I:%M %p')} to {sel.strftime('%I:%M %p')}"
+                "value": f"{slot_date_text}, {ssl.strftime('%I:%M %p')} to {sel.strftime('%I:%M %p')}"
             })
     else:
         rows.extend([
@@ -1598,9 +1604,11 @@ class ApproveRoomBookingRequestView(LoginRequiredMixin, View):
         # Double-check conflicts for all selected rooms before approving (across primary and alternative slots)
         if selected_rooms:
             from inventory.booking_utils import check_slots_conflict
-            all_req_slots = [(req.start_datetime, req.end_datetime)]
-            for s in req.parsed_alternative_slots:
-                all_req_slots.append((s['start'], s['end']))
+            all_req_slots = expand_booking_slots(
+                req.start_datetime,
+                req.end_datetime,
+                req.alternative_slots,
+            )
 
             conflict_msg = check_slots_conflict(
                 selected_rooms,
@@ -1747,13 +1755,16 @@ class ApproveRoomBookingRequestView(LoginRequiredMixin, View):
         _notify_admins = [e for e in _all_admin_emails if e.lower() != request.user.email.lower()]
         if _notify_admins:
             try:
+                primary_range = get_primary_slot_range(req)
+                primary_date_text = format_slot_date_range(*primary_range) if primary_range else sl.strftime('%d %b %Y')
                 safe_send_mail(
                     subject=f"[Blixtro] Booking Approved by {approved_by_name} — {format_room_list(req)} | {sl.strftime('%d %b %Y')}",
                     message=(
                         f"{approved_by_name} has approved a room booking request.\n\n"
                         f"Faculty : {req.faculty_name} ({req.faculty_email})\n"
                         f"Room    : {format_room_list(req)}\n"
-                        f"Date    : {sl.strftime('%d %b %Y, %I:%M %p')} – {timezone.localtime(req.end_datetime).strftime('%I:%M %p')}\n"
+                        f"Date    : {primary_date_text}, "
+                        f"{sl.strftime('%I:%M %p')} – {timezone.localtime(req.end_datetime).strftime('%I:%M %p')}\n"
                         f"Remark  : {approval_remark or 'No remark added.'}\n\n"
                         "This is an informational notification.\n\nBlixtro — SFS College"
                     ),
@@ -1803,13 +1814,18 @@ class RejectRoomBookingRequestView(LoginRequiredMixin, View):
         reviewer_name = f"{profile.first_name} {profile.last_name}".strip() or str(profile)
  
         try:
+            primary_range = get_primary_slot_range(req)
+            primary_from_date = primary_range[0] if primary_range else timezone.localtime(req.start_datetime).date()
+            primary_to_date = (primary_range[1] or primary_from_date) if primary_range else timezone.localtime(req.end_datetime).date()
             safe_send_mail(
                 subject="[Blixtro] Room Booking Request Rejected",
                 message=(
                     f"Dear {req.faculty_name},\n\n"
                     f"Your booking request for {format_room_list(req)} has been rejected.\n"
-                    f"From: {req.start_datetime.strftime('%d %b %Y %H:%M')}\n"
-                    f"To:   {req.end_datetime.strftime('%d %b %Y %H:%M')}\n\n"
+                    f"From: {primary_from_date.strftime('%d %b %Y')}, "
+                    f"{req.start_datetime.strftime('%H:%M')}\n"
+                    f"To:   {primary_to_date.strftime('%d %b %Y')}, "
+                    f"{req.end_datetime.strftime('%H:%M')}\n\n"
                     f"Rejected by: {reviewer_name}\n"
                     f"Reason: {reason}\n\n"
                     "Regards,\nBlixtro — SFS College Inventory & Booking System"
@@ -2817,19 +2833,13 @@ class SubAdminBookVenueView(LoginRequiredMixin, View):
         alt_slots_json = form.cleaned_data.get('alternative_slots', '[]') or '[]'
         dates_to_check = [start_dt]
         try:
-            import json
-            from django.utils.dateparse import parse_datetime
-            extra = json.loads(alt_slots_json)
-            for slot in extra:
-                s_dt = parse_datetime(slot['start'])
-                if s_dt:
-                    if timezone.is_naive(s_dt):
-                        s_dt = timezone.make_aware(s_dt)
-                    dates_to_check.append(s_dt)
-        except Exception:
-            pass
+            from inventory.booking_utils import parse_alternative_slots
+            alt_slots = parse_alternative_slots(alt_slots_json)
+        except ValueError:
+            alt_slots = []
 
-        past_date = any(d < now for d in dates_to_check if d)
+        is_alternative_schedule = any(slot.get('isPrimary') for slot in alt_slots)
+        past_date = not is_alternative_schedule and any(d < now for d in dates_to_check if d)
         if past_date:
             messages.error(request, "Past bookings are not accepted. Please select a future date and time.")
             return render(request, self.template_name, {
@@ -2910,13 +2920,20 @@ class SubAdminBookVenueView(LoginRequiredMixin, View):
         ]
 
         alt_slots = booking.parsed_alternative_slots
-        if alt_slots:
-            for i, slot in enumerate(alt_slots, 1):
+        primary_range = get_primary_slot_range(booking)
+        if alt_slots or primary_range:
+            primary_date_text = format_slot_date_range(*primary_range) if primary_range else sl.strftime('%a, %d %b %Y')
+            rows.append({
+                "label": "Slot 1",
+                "value": f"{primary_date_text}, {sl.strftime('%I:%M %p')} to {el.strftime('%I:%M %p')}"
+            })
+            for i, slot in enumerate(alt_slots, 2):
                 ssl = timezone.localtime(slot['start'])
                 sel = timezone.localtime(slot['end'])
+                slot_date_text = format_slot_date_range(slot.get('fromDate'), slot.get('toDate')) if slot.get('fromDate') else ssl.strftime('%a, %d %b %Y')
                 rows.append({
                     "label": f"Slot {i}",
-                    "value": f"{ssl.strftime('%a, %d %b %Y')}, {ssl.strftime('%I:%M %p')} to {sel.strftime('%I:%M %p')}"
+                    "value": f"{slot_date_text}, {ssl.strftime('%I:%M %p')} to {sel.strftime('%I:%M %p')}"
                 })
         else:
             rows.extend([

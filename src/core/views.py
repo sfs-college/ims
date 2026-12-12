@@ -27,7 +27,14 @@ import logging
 from pathlib import Path
 import pandas as pd
 from datetime import date, timedelta
-from inventory.booking_utils import format_booking_details as build_booking_details, format_room_list, sort_rooms_iterable
+from inventory.booking_utils import (
+    format_booking_details as build_booking_details,
+    format_room_list,
+    format_slot_date_range,
+    get_booking_schedule_end,
+    get_primary_slot_range,
+    sort_rooms_iterable,
+)
 from inventory.email import build_email_shell
 
 User = get_user_model()
@@ -158,17 +165,21 @@ def _booking_email_sections(rooms_or_instance, faculty_name, faculty_email, star
     if hasattr(rooms_or_instance, 'parsed_alternative_slots'):
         alt_slots = rooms_or_instance.parsed_alternative_slots
 
-    if alt_slots:
+    from inventory.booking_utils import format_slot_date_range, get_primary_slot_range
+    primary_range = get_primary_slot_range(rooms_or_instance)
+    if alt_slots or primary_range:
+        primary_date_text = format_slot_date_range(*primary_range) if primary_range else sl.strftime('%a, %d %b %Y')
         rows.append({
             "label": "Slot 1",
-            "value": f"{sl.strftime('%a, %d %b %Y')}, {sl.strftime('%I:%M %p')} to {el.strftime('%I:%M %p')}"
+            "value": f"{primary_date_text}, {sl.strftime('%I:%M %p')} to {el.strftime('%I:%M %p')}"
         })
         for i, slot in enumerate(alt_slots, 2):
             ssl = _tz.localtime(slot['start'])
             sel = _tz.localtime(slot['end'])
+            slot_date_text = format_slot_date_range(slot.get('fromDate'), slot.get('toDate')) if slot.get('fromDate') else ssl.strftime('%a, %d %b %Y')
             rows.append({
                 "label": f"Slot {i}",
-                "value": f"{ssl.strftime('%a, %d %b %Y')}, {ssl.strftime('%I:%M %p')} to {sel.strftime('%I:%M %p')}"
+                "value": f"{slot_date_text}, {ssl.strftime('%I:%M %p')} to {sel.strftime('%I:%M %p')}"
             })
     else:
         rows.append({"label": "Date", "value": sl.strftime('%A, %d %B %Y')})
@@ -454,21 +465,13 @@ def room_booking_view(request):
 
             # ── Same-day / next-day / previous-day block ────────────────────────
             dates_to_check = [booking_req.start_datetime]
-            if booking_req.alternative_slots:
-                try:
-                    import json
-                    from django.utils.dateparse import parse_datetime
-                    extra = json.loads(booking_req.alternative_slots)
-                    for slot in extra:
-                        s_dt = parse_datetime(slot['start'])
-                        if s_dt:
-                            if timezone.is_naive(s_dt):
-                                s_dt = timezone.make_aware(s_dt)
-                            dates_to_check.append(s_dt)
-                except Exception:
-                    pass
-
-            too_soon = any(_is_booking_too_soon(d) for d in dates_to_check if d)
+            from inventory.booking_utils import parse_alternative_slots
+            try:
+                submitted_slots = parse_alternative_slots(booking_req.alternative_slots)
+            except ValueError:
+                submitted_slots = []
+            is_alternative_schedule = any(slot.get('isPrimary') for slot in submitted_slots)
+            too_soon = not is_alternative_schedule and any(_is_booking_too_soon(d) for d in dates_to_check if d)
             if too_soon:
                 messages.error(
                     request,
@@ -693,19 +696,13 @@ def admin_room_booking_view(request):
             alt_slots_json = form.cleaned_data.get('alternative_slots', '[]') or '[]'
             dates_to_check = [start_dt]
             try:
-                import json
-                from django.utils.dateparse import parse_datetime
-                extra = json.loads(alt_slots_json)
-                for slot in extra:
-                    s_dt = parse_datetime(slot['start'])
-                    if s_dt:
-                        if timezone.is_naive(s_dt):
-                            s_dt = timezone.make_aware(s_dt)
-                        dates_to_check.append(s_dt)
-            except Exception:
-                pass
+                from inventory.booking_utils import parse_alternative_slots
+                alt_slots = parse_alternative_slots(alt_slots_json)
+            except ValueError:
+                alt_slots = []
 
-            past_date = any(d < now for d in dates_to_check if d)
+            is_alternative_schedule = any(slot.get('isPrimary') for slot in alt_slots)
+            past_date = not is_alternative_schedule and any(d < now for d in dates_to_check if d)
             if past_date:
                 messages.error(request, "Past bookings are not accepted.")
                 return render(request, "booking/admin_room_booking.html", {
@@ -939,11 +936,13 @@ def get_bookings_by_email(request):
 
     # 1. Confirmed (RoomBooking) records that are still upcoming
     confirmed_bookings = RoomBooking.objects.filter(
-        faculty_email=email,
-        end_datetime__gte=timezone.now()
+        faculty_email=email
     ).select_related('room').prefetch_related('rooms').order_by('start_datetime')
+    now = timezone.now()
 
     for b in confirmed_bookings:
+        if get_booking_schedule_end(b) < now:
+            continue
         has_pending_cancel = b.cancellation_requests.filter(status='pending').exists()
         start_local = timezone.localtime(b.start_datetime)
         end_local   = timezone.localtime(b.end_datetime)
@@ -968,10 +967,11 @@ def get_bookings_by_email(request):
     pending_requests = RoomBookingRequest.objects.filter(
         faculty_email=email,
         status='pending',
-        end_datetime__gte=timezone.now()
     ).select_related('room').prefetch_related('rooms').order_by('start_datetime')
 
     for r in pending_requests:
+        if get_booking_schedule_end(r) < now:
+            continue
         start_local = timezone.localtime(r.start_datetime)
         end_local   = timezone.localtime(r.end_datetime)
         status_label = 'Pending Approval'
@@ -1051,9 +1051,9 @@ def get_booking_status(request):
                 if confirmed:
                     if confirmed.status == 'cancelled':
                         display_status = 'cancelled'
-                    elif confirmed.end_datetime < now:
+                    elif get_booking_schedule_end(confirmed) < now:
                         display_status = 'completed'
-                    elif confirmed.start_datetime <= now <= confirmed.end_datetime:
+                    elif confirmed.start_datetime <= now <= get_booking_schedule_end(confirmed):
                         display_status = 'in_progress'
                     else:
                         display_status = 'approved'
@@ -1063,7 +1063,9 @@ def get_booking_status(request):
                 display_status = 'approved'
 
         alt_slots = req.parsed_alternative_slots
-        from_display = start_local.strftime('%d %b %Y, %H:%M')
+        primary_range = get_primary_slot_range(req)
+        primary_date_text = format_slot_date_range(*primary_range) if primary_range else start_local.strftime('%d %b %Y')
+        from_display = f"{primary_date_text}, {start_local.strftime('%H:%M')}"
         if alt_slots:
             from_display += f" (+{len(alt_slots)} extra slots)"
 
@@ -1072,7 +1074,11 @@ def get_booking_status(request):
             'room':        format_room_list(req),
             'from':        from_display,
             'to':          end_local.strftime('%H:%M'),
-            'alt_slots':   [f"{timezone.localtime(s['start']).strftime('%d %b %Y, %H:%M')} – {timezone.localtime(s['end']).strftime('%H:%M')}" for s in alt_slots],
+            'alt_slots':   [
+                f"{format_slot_date_range(s['fromDate'], s['toDate']) if s.get('fromDate') else timezone.localtime(s['start']).strftime('%d %b %Y')}, "
+                f"{timezone.localtime(s['start']).strftime('%H:%M')} – {timezone.localtime(s['end']).strftime('%H:%M')}"
+                for s in alt_slots
+            ],
             'purpose':     req.purpose or '—',
             'status':      display_status,
             'review_note': review_note,
@@ -1089,6 +1095,10 @@ def get_booking_status(request):
         if req.booking:
             b_start = timezone.localtime(req.booking.start_datetime).strftime('%d %b %Y, %H:%M')
             b_end   = timezone.localtime(req.booking.end_datetime).strftime('%H:%M')
+            primary_range = get_primary_slot_range(req.booking)
+            if primary_range:
+                b_start = f"{format_slot_date_range(*primary_range)}, {timezone.localtime(req.booking.start_datetime).strftime('%H:%M')}"
+                b_end = timezone.localtime(req.booking.end_datetime).strftime('%H:%M')
         else:
             b_start = '—'
             b_end   = '—'
@@ -1296,21 +1306,11 @@ def rooms_by_category(request):
         alt_slots_json = request.GET.get("alternative_slots", "[]") or "[]"
         slots = []
         if start_dt and end_dt:
-            slots.append((start_dt, end_dt))
-        try:
-            import json
-            extra = json.loads(alt_slots_json)
-            for slot in extra:
-                s_dt = parse_datetime(slot['start'])
-                e_dt = parse_datetime(slot['end'])
-                if s_dt and e_dt:
-                    if timezone.is_naive(s_dt):
-                        s_dt = timezone.make_aware(s_dt)
-                    if timezone.is_naive(e_dt):
-                        e_dt = timezone.make_aware(e_dt)
-                    slots.append((s_dt, e_dt))
-        except Exception:
-            pass
+            from inventory.booking_utils import expand_booking_slots
+            try:
+                slots = expand_booking_slots(start_dt, end_dt, alt_slots_json)
+            except ValueError as exc:
+                return JsonResponse({"error": str(exc)}, status=400)
 
         if slots:
             try:
@@ -1335,21 +1335,12 @@ def rooms_by_category(request):
                     for b in active_bookings:
                         is_for_room = (b.room_id == room.id) or (room in b.rooms.all())
                         if is_for_room:
-                            b_slots = [(b.start_datetime, b.end_datetime)]
-                            if b.alternative_slots:
-                                try:
-                                    extra_b = json.loads(b.alternative_slots)
-                                    for slot in extra_b:
-                                        s_dt = parse_datetime(slot['start'])
-                                        e_dt = parse_datetime(slot['end'])
-                                        if s_dt and e_dt:
-                                            if timezone.is_naive(s_dt):
-                                                s_dt = timezone.make_aware(s_dt)
-                                            if timezone.is_naive(e_dt):
-                                                e_dt = timezone.make_aware(e_dt)
-                                            b_slots.append((s_dt, e_dt))
-                                except Exception:
-                                    pass
+                            from inventory.booking_utils import expand_booking_slots
+                            b_slots = expand_booking_slots(
+                                b.start_datetime,
+                                b.end_datetime,
+                                b.alternative_slots,
+                            )
                             
                             has_conflict = False
                             for s_start, s_end in slots:
@@ -1368,21 +1359,12 @@ def rooms_by_category(request):
                         for r in active_requests:
                             is_for_room = (r.room_id == room.id) or (room in r.rooms.all())
                             if is_for_room:
-                                r_slots = [(r.start_datetime, r.end_datetime)]
-                                if r.alternative_slots:
-                                    try:
-                                        extra_r = json.loads(r.alternative_slots)
-                                        for slot in extra_r:
-                                            s_dt = parse_datetime(slot['start'])
-                                            e_dt = parse_datetime(slot['end'])
-                                            if s_dt and e_dt:
-                                                if timezone.is_naive(s_dt):
-                                                    s_dt = timezone.make_aware(s_dt)
-                                                if timezone.is_naive(e_dt):
-                                                    e_dt = timezone.make_aware(e_dt)
-                                                r_slots.append((s_dt, e_dt))
-                                    except Exception:
-                                        pass
+                                from inventory.booking_utils import expand_booking_slots
+                                r_slots = expand_booking_slots(
+                                    r.start_datetime,
+                                    r.end_datetime,
+                                    r.alternative_slots,
+                                )
 
                                 has_conflict = False
                                 for s_start, s_end in slots:

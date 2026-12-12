@@ -21,7 +21,15 @@ from django.views.generic import FormView
 from django.views import View
 from django.contrib import messages
 from django.core.mail import send_mail
-from inventory.booking_utils import extract_requirement_blocks_from_field, format_room_list, requirement_blocks_to_plain_text, sort_rooms_iterable
+from inventory.booking_utils import (
+    extract_requirement_blocks_from_field,
+    format_room_list,
+    format_slot_date_range,
+    get_booking_schedule_end,
+    get_primary_slot_range,
+    requirement_blocks_to_plain_text,
+    sort_rooms_iterable,
+)
 from inventory.forms.room_incharge import ExcelUploadForm
 from django.db import models
 from inventory.models import SystemComponent as SC
@@ -363,18 +371,20 @@ def aura_data_manager(request):
                     end_local = timezone.localtime(obj.end_datetime)
                     alt_slots = obj.parsed_alternative_slots
                     alt_info = f" (+{len(alt_slots)} extra slots)" if alt_slots else ""
-                    row['detail'] = f"Room: {obj.room.label} - {obj.room.room_name}<br>Date: {start_local.strftime('%d %b, %Y')}{alt_info}<br>Time: {start_local.strftime('%H:%M')} - {end_local.strftime('%H:%M')}"
+                    primary_range = get_primary_slot_range(obj)
+                    primary_date_text = format_slot_date_range(*primary_range) if primary_range else start_local.strftime('%d %b, %Y')
+                    row['detail'] = f"Room: {obj.room.label} - {obj.room.room_name}<br>Date: {primary_date_text}{alt_info}<br>Time: {start_local.strftime('%H:%M')} - {end_local.strftime('%H:%M')}"
                 
                     # SPECIFIC KEYS FOR ROOM BOOKING MANAGER MODAL
                     row['room_name'] = f"{obj.room.label} - {obj.room.room_name}"
                     row['faculty_name'] = obj.faculty_name
                     row['faculty_email'] = obj.faculty_email
-                    row['schedule'] = f"{start_local.strftime('%d %b, %Y')} | {start_local.strftime('%H:%M')} – {end_local.strftime('%H:%M')}{alt_info}"
+                    row['schedule'] = f"{primary_date_text} | {start_local.strftime('%H:%M')} – {end_local.strftime('%H:%M')}{alt_info}"
                     # Booking status: use stored status field, but also auto-detect completed
                     now = timezone.now()
                     if obj.status == 'cancelled':
                         row['booking_status'] = 'cancelled'
-                    elif obj.end_datetime < now:
+                    elif get_booking_schedule_end(obj) < now:
                         row['booking_status'] = 'completed'
                     else:
                         row['booking_status'] = 'active'
@@ -1206,6 +1216,11 @@ def confirmed_booking_files(request):
             try:
                 from_str = timezone.localtime(b.start_datetime).strftime('%d %b %Y, %H:%M')
                 to_str   = timezone.localtime(b.end_datetime).strftime('%d %b %Y, %H:%M')
+                primary_range = get_primary_slot_range(b)
+                if primary_range:
+                    from_str = f"{format_slot_date_range(*primary_range)}, {timezone.localtime(b.start_datetime).strftime('%H:%M')}"
+                    to_date = primary_range[1] or primary_range[0]
+                    to_str = f"{to_date.strftime('%d %b %Y')}, {timezone.localtime(b.end_datetime).strftime('%H:%M')}"
             except Exception:
                 from_str = str(b.start_datetime)
                 to_str   = str(b.end_datetime)
@@ -1218,7 +1233,7 @@ def confirmed_booking_files(request):
             now = timezone.now()
             if b.status == 'cancelled':
                 booking_status = 'cancelled'
-            elif b.end_datetime < now:
+            elif get_booking_schedule_end(b) < now:
                 booking_status = 'completed'
             else:
                 booking_status = 'active'
@@ -1227,7 +1242,8 @@ def confirmed_booking_files(request):
             if b.alternative_slots:
                 for slot in b.parsed_alternative_slots:
                     try:
-                        s_str = timezone.localtime(slot['start']).strftime('%d %b %Y, %H:%M')
+                        slot_date_text = format_slot_date_range(slot['fromDate'], slot['toDate']) if slot.get('fromDate') else timezone.localtime(slot['start']).strftime('%d %b %Y')
+                        s_str = f"{slot_date_text}, {timezone.localtime(slot['start']).strftime('%H:%M')}"
                         e_str = timezone.localtime(slot['end']).strftime('%H:%M')
                         alt_slots_formatted.append(f"{s_str} – {e_str}")
                     except Exception:

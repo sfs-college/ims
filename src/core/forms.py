@@ -9,7 +9,11 @@ from django.conf import settings
 from config.mixins import form_mixin
 from inventory.models import RoomBooking, RoomBookingRequest, Room, Department, RoomBookingCredentials
 from django.utils import timezone
-from inventory.booking_utils import sort_rooms_iterable
+from inventory.booking_utils import (
+    expand_booking_slots,
+    sort_rooms_iterable,
+    validate_alternative_slots,
+)
 
 User = get_user_model()
 
@@ -218,6 +222,13 @@ class RoomBookingForm(forms.ModelForm):
         if end and timezone.is_naive(end):
             cleaned_data['end_datetime'] = timezone.make_aware(end)
 
+        alt_slots_json = cleaned_data.get('alternative_slots', '[]') or '[]'
+        if alt_slots_json != '[]':
+            try:
+                validate_alternative_slots(start, end, alt_slots_json)
+            except ValueError as exc:
+                self.add_error(None, str(exc))
+
         # Validate credentials against RoomBookingCredentials table
         if email and password:
             try:
@@ -247,23 +258,11 @@ class RoomBookingForm(forms.ModelForm):
 
         # Double-check room availability / conflicts for all selected rooms
         if start and end and selected_rooms:
-            alt_slots_json = cleaned_data.get('alternative_slots', '[]') or '[]'
-            slots = [(cleaned_data['start_datetime'], cleaned_data['end_datetime'])]
             try:
-                import json
-                from django.utils.dateparse import parse_datetime
-                extra = json.loads(alt_slots_json)
-                for slot in extra:
-                    s_dt = parse_datetime(slot['start'])
-                    e_dt = parse_datetime(slot['end'])
-                    if s_dt and e_dt:
-                        if timezone.is_naive(s_dt):
-                            s_dt = timezone.make_aware(s_dt)
-                        if timezone.is_naive(e_dt):
-                            e_dt = timezone.make_aware(e_dt)
-                        slots.append((s_dt, e_dt))
-            except Exception:
-                pass
+                slots = expand_booking_slots(start, end, alt_slots_json)
+            except ValueError as exc:
+                self.add_error(None, str(exc))
+                return cleaned_data
 
             from inventory.booking_utils import check_slots_conflict
             exclude_booking_pk = None
@@ -314,6 +313,13 @@ class AdminRoomBookingForm(RoomBookingForm):
         if end and timezone.is_naive(end):
             cleaned_data['end_datetime'] = timezone.make_aware(end)
 
+        alt_slots_json = cleaned_data.get('alternative_slots', '[]') or '[]'
+        if alt_slots_json != '[]':
+            try:
+                validate_alternative_slots(start, end, alt_slots_json)
+            except ValueError as exc:
+                self.add_error(None, str(exc))
+
         # Room IDs
         parsed_room_ids = []
         for value in room_ids.split(','):
@@ -335,23 +341,11 @@ class AdminRoomBookingForm(RoomBookingForm):
 
         # Double-check room availability / conflicts for all selected rooms
         if start and end and selected_rooms:
-            alt_slots_json = cleaned_data.get('alternative_slots', '[]') or '[]'
-            slots = [(cleaned_data['start_datetime'], cleaned_data['end_datetime'])]
             try:
-                import json
-                from django.utils.dateparse import parse_datetime
-                extra = json.loads(alt_slots_json)
-                for slot in extra:
-                    s_dt = parse_datetime(slot['start'])
-                    e_dt = parse_datetime(slot['end'])
-                    if s_dt and e_dt:
-                        if timezone.is_naive(s_dt):
-                            s_dt = timezone.make_aware(s_dt)
-                        if timezone.is_naive(e_dt):
-                            e_dt = timezone.make_aware(e_dt)
-                        slots.append((s_dt, e_dt))
-            except Exception:
-                pass
+                slots = expand_booking_slots(start, end, alt_slots_json)
+            except ValueError as exc:
+                self.add_error(None, str(exc))
+                return cleaned_data
 
             from inventory.booking_utils import check_slots_conflict
             exclude_booking_pk = None

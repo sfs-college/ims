@@ -385,12 +385,18 @@
                 </div>
 
                 <div class="detail-zone">
-                    {% if r.parsed_alternative_slots %}
+                    {% if r.parsed_alternative_slots or r.primary_slot_range %}
                         <div class="mb-2"><span class="text-muted fw-bold">Scheduled Slots:</span></div>
+                        {% if r.primary_slot_range %}
+                            <div class="d-flex justify-content-between mb-1" style="font-size:0.85rem; padding-left: 10px;">
+                                <span class="text-muted">Slot 1</span>
+                                <span class="fw-bold">{{ r.primary_slot_range.0|date:"d M Y" }}{% if r.primary_slot_range.1 and r.primary_slot_range.1 != r.primary_slot_range.0 %} – {{ r.primary_slot_range.1|date:"d M Y" }}{% endif %}, {{ r.start_datetime|date:"h:i A" }} – {{ r.end_datetime|date:"h:i A" }}</span>
+                            </div>
+                        {% endif %}
                         {% for slot in r.parsed_alternative_slots %}
                             <div class="d-flex justify-content-between mb-1" style="font-size:0.85rem; padding-left: 10px;">
-                                <span class="text-muted">Slot {{ forloop.counter }}</span>
-                                <span class="fw-bold">{{ slot.start|date:"d M Y, h:i A" }} – {{ slot.end|date:"h:i A" }}</span>
+                                <span class="text-muted">Slot {{ forloop.counter|add:1 }}</span>
+                                <span class="fw-bold">{% if slot.fromDate %}{{ slot.fromDate|date:"d M Y" }}{% if slot.toDate and slot.toDate != slot.fromDate %} – {{ slot.toDate|date:"d M Y" }}{% endif %}, {{ slot.start|date:"h:i A" }} – {{ slot.end|date:"h:i A" }}{% else %}{{ slot.start|date:"d M Y, h:i A" }} – {{ slot.end|date:"h:i A" }}{% endif %}</span>
                             </div>
                         {% endfor %}
                     {% else %}
@@ -503,12 +509,18 @@
                     <span class="pill pill-warn"><i class="bi bi-x-circle me-1"></i>Cancel Requested</span>
                 </div>
                 <div class="detail-zone">
-                    {% if r.booking.parsed_alternative_slots %}
+                    {% if r.booking.parsed_alternative_slots or r.booking.primary_slot_range %}
                         <div class="mb-2"><span class="text-muted fw-bold">Scheduled Slots:</span></div>
+                        {% if r.booking.primary_slot_range %}
+                            <div class="d-flex justify-content-between mb-1" style="font-size:0.85rem; padding-left: 10px;">
+                                <span class="text-muted">Slot 1</span>
+                                <span class="fw-bold">{{ r.booking.primary_slot_range.0|date:"d M Y" }}{% if r.booking.primary_slot_range.1 and r.booking.primary_slot_range.1 != r.booking.primary_slot_range.0 %} – {{ r.booking.primary_slot_range.1|date:"d M Y" }}{% endif %}, {{ r.booking.start_datetime|date:"h:i A" }} – {{ r.booking.end_datetime|date:"h:i A" }}</span>
+                            </div>
+                        {% endif %}
                         {% for slot in r.booking.parsed_alternative_slots %}
                             <div class="d-flex justify-content-between mb-1" style="font-size:0.85rem; padding-left: 10px;">
-                                <span class="text-muted">Slot {{ forloop.counter }}</span>
-                                <span class="fw-bold">{{ slot.start|date:"d M Y, h:i A" }} – {{ slot.end|date:"h:i A" }}</span>
+                                <span class="text-muted">Slot {{ forloop.counter|add:1 }}</span>
+                                <span class="fw-bold">{% if slot.fromDate %}{{ slot.fromDate|date:"d M Y" }}{% if slot.toDate and slot.toDate != slot.fromDate %} – {{ slot.toDate|date:"d M Y" }}{% endif %}, {{ slot.start|date:"h:i A" }} – {{ slot.end|date:"h:i A" }}{% else %}{{ slot.start|date:"d M Y, h:i A" }} – {{ slot.end|date:"h:i A" }}{% endif %}</span>
                             </div>
                         {% endfor %}
                     {% else %}
